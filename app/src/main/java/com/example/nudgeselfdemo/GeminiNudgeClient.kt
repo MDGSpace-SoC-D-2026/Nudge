@@ -32,7 +32,10 @@ class GeminiNudgeClient(
      * Calls Gemini 3.5 Flash-Lite synchronously with a [SerializedScreen].
      * Call this from a background thread or `Dispatchers.IO`.
      */
-    fun requestNextStep(screen: SerializedScreen, locale: java.util.Locale): GeminiResult {
+    fun requestNextStep(
+        screen: SerializedScreen,
+        locale: java.util.Locale = java.util.Locale.ENGLISH
+    ): GeminiResult {
         if (screen.hasPasswordField) {
             return GeminiResult.Success(
                 NudgeLlmResponse(
@@ -173,6 +176,10 @@ class GeminiNudgeClient(
                   ],
                   "generationConfig": {
                     "temperature": 0.1,
+                    "maxOutputTokens": 160,
+                    "thinkingConfig": {
+                      "thinkingLevel": "minimal"
+                    },
                     "responseMimeType": "application/json",
                     "responseSchema": {
                       "type": "OBJECT",
