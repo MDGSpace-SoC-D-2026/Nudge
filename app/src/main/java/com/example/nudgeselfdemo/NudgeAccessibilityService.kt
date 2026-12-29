@@ -1,4 +1,4 @@
-package com.example.nudgeselfdemo
+﻿package com.example.nudgeselfdemo
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
@@ -25,44 +25,75 @@ object NudgeSessionController {
     private val _isServiceConnected = MutableStateFlow(false)
     val isServiceConnected: StateFlow<Boolean> = _isServiceConnected.asStateFlow()
 
-    private val _activeGoal = MutableStateFlow<String?>(null)
-    val activeGoal: StateFlow<String?> = _activeGoal.asStateFlow()
+    private val _activeGoal = MutableStateFlow<UserGoal?>(null)
+    val activeGoal: StateFlow<UserGoal?> = _activeGoal.asStateFlow()
+
+    private val _activeFreeformGoal = MutableStateFlow<String?>(null)
+    val activeFreeformGoal: StateFlow<String?> = _activeFreeformGoal.asStateFlow()
+
+    private val _selectedLocale = MutableStateFlow(java.util.Locale.Builder().setLanguage("en").setRegion("US").build())
+    val selectedLocale: StateFlow<java.util.Locale> = _selectedLocale.asStateFlow()
 
     private val _currentCommand = MutableStateFlow<NudgeCommand?>(null)
     val currentCommand: StateFlow<NudgeCommand?> = _currentCommand.asStateFlow()
 
-    private var onStartListener: ((String) -> Unit)? = null
+    private var onStartListener: ((UserGoal) -> Unit)? = null
+    private var onStartFreeformListener: ((String) -> Unit)? = null
     private var onStopListener: (() -> Unit)? = null
 
     fun attachService(
-        onStart: (String) -> Unit,
+        onStart: (UserGoal) -> Unit,
+        onStartFreeform: (String) -> Unit,
         onStop: () -> Unit
     ) {
         onStartListener = onStart
+        onStartFreeformListener = onStartFreeform
         onStopListener = onStop
         _isServiceConnected.value = true
         _activeGoal.value?.let(onStart)
+        _activeFreeformGoal.value?.let(onStartFreeform)
     }
 
     fun detachService() {
         onStartListener = null
+        onStartFreeformListener = null
         onStopListener = null
         _isServiceConnected.value = false
         _currentCommand.value = null
     }
 
-    fun startGuide(goalText: String) {
+    fun startGuide(goal: UserGoal) {
+        _activeFreeformGoal.value = null
+        _activeGoal.value = goal
+        _currentCommand.value = null
+        onStartListener?.invoke(goal)
+    }
+
+    fun startFreeformGuide(goalText: String) {
         val cleaned = goalText.trim()
         if (cleaned.isEmpty()) return
-        _activeGoal.value = cleaned
+        _activeGoal.value = null
+        _activeFreeformGoal.value = cleaned
         _currentCommand.value = null
-        onStartListener?.invoke(cleaned)
+        onStartFreeformListener?.invoke(cleaned)
     }
 
     fun stopGuide() {
         _activeGoal.value = null
+        _activeFreeformGoal.value = null
         _currentCommand.value = null
         onStopListener?.invoke()
+    }
+
+    private var onLocaleChangedListener: ((java.util.Locale) -> Unit)? = null
+
+    fun setOnLocaleChangedListener(listener: (java.util.Locale) -> Unit) {
+        onLocaleChangedListener = listener
+    }
+
+    fun setLocale(locale: java.util.Locale) {
+        _selectedLocale.value = locale
+        onLocaleChangedListener?.invoke(locale)
     }
 
     internal fun publishCommand(command: NudgeCommand?) {
@@ -71,6 +102,7 @@ object NudgeSessionController {
 
     internal fun markCompleted() {
         _activeGoal.value = null
+        _activeFreeformGoal.value = null
         _currentCommand.value = null
     }
 }
@@ -81,12 +113,14 @@ object NudgeSessionController {
  */
 class NudgeAccessibilityService : AccessibilityService() {
 
+    private val decisionEngine by lazy { AppFlowDecisionEngine(packageName) }
+    
     private val geminiClient by lazy { GeminiNudgeClient() }
     private val llmExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val llmInFlight = AtomicBoolean(false)
     private val llmSessionId = AtomicLong(0L)
 
-    private var activeGoal: String? = null
+    private var activeFreeformGoal: String? = null
     private val stepHistory = ArrayDeque<String>(MAX_HISTORY_ITEMS)
     private var lastLlmScreenKey: String = ""
     private var lastLlmRequestMs: Long = 0L
@@ -106,14 +140,19 @@ class NudgeAccessibilityService : AccessibilityService() {
         voiceGuide = NudgeVoiceGuide(this)
 
         NudgeSessionController.attachService(
-            onStart = { goalText -> handleStartSession(goalText) },
+            onStart = { goal -> handleStartSession(goal) },
+            onStartFreeform = { goalText -> handleStartFreeformSession(goalText) },
             onStop = { handleStopSession() }
         )
+
+        NudgeSessionController.setOnLocaleChangedListener { locale ->
+            voiceGuide?.updateLocale(locale)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (activeGoal == null && !DEBUG_LOG_TREE) return
+        if (decisionEngine.activeGoal == null && activeFreeformGoal == null && !DEBUG_LOG_TREE) return
 
         val relevant = when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -124,7 +163,7 @@ class NudgeAccessibilityService : AccessibilityService() {
         }
         if (!relevant) return
 
-        evaluateCurrentWindow()
+        evaluateCurrentWindow(event.eventType)
     }
 
     override fun onInterrupt() {
@@ -144,31 +183,46 @@ class NudgeAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun handleStartSession(goalText: String) {
+    private fun handleStartSession(goal: UserGoal) {
         cancelPendingDismiss()
         cancelPendingLlm()
         llmSessionId.incrementAndGet()
-        activeGoal = goalText.trim()
+        activeFreeformGoal = null
+        stepHistory.clear()
+        lastLlmScreenKey = ""
+        pointerOverlay?.attach()
+        decisionEngine.startSession(goal)
+        voiceGuide?.reset()
+        evaluateCurrentWindow(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+    }
+
+    private fun handleStartFreeformSession(goalText: String) {
+        cancelPendingDismiss()
+        cancelPendingLlm()
+        llmSessionId.incrementAndGet()
+        decisionEngine.stopSession()
+        activeFreeformGoal = goalText.trim()
         stepHistory.clear()
         lastLlmScreenKey = ""
         lastLlmRequestMs = 0L
         pointerOverlay?.attach()
         voiceGuide?.reset()
-        evaluateCurrentWindow()
+        evaluateCurrentWindow(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
     }
 
     private fun handleStopSession() {
         cancelPendingDismiss()
         cancelPendingLlm()
         llmSessionId.incrementAndGet()
-        activeGoal = null
+        activeFreeformGoal = null
         stepHistory.clear()
         lastLlmScreenKey = ""
+        decisionEngine.stopSession()
         voiceGuide?.stopSpeaking()
         pointerOverlay?.hide()
     }
 
-    private fun evaluateCurrentWindow() {
+    private fun evaluateCurrentWindow(eventType: Int) {
         val activeRoot = rootInActiveWindow ?: return
         activeRoot.refresh()
         val foregroundPackage = activeRoot.packageName?.toString().orEmpty()
@@ -185,8 +239,21 @@ class NudgeAccessibilityService : AccessibilityService() {
             logTreeSnapshot(foregroundPackage, rootsToWalk.size, snapshots)
         }
 
-        val currentGoal = activeGoal ?: return
-        scheduleLlmEvaluation(currentGoal, foregroundPackage, snapshots)
+        val freeformGoal = activeFreeformGoal
+        if (freeformGoal != null) {
+            scheduleLlmEvaluation(freeformGoal, foregroundPackage, snapshots)
+            return
+        }
+
+        if (decisionEngine.activeGoal == null) return
+
+        val command = decisionEngine.evaluate(
+            foregroundPackage = foregroundPackage,
+            nodes = snapshots,
+            eventType = eventType
+        ) ?: return
+
+        showCommandAndMaybeFinish(command, shouldStopSession = command is NudgeCommand.Done)
     }
 
     private fun scheduleLlmEvaluation(
@@ -230,7 +297,7 @@ class NudgeAccessibilityService : AccessibilityService() {
         cancelPendingLlm()
         val capturedSession = llmSessionId.get()
         val runnable = Runnable {
-            if (activeGoal == null || llmSessionId.get() != capturedSession) return@Runnable
+            if (activeFreeformGoal == null || llmSessionId.get() != capturedSession) return@Runnable
             if (llmInFlight.get()) return@Runnable
 
             val now = System.currentTimeMillis()
@@ -246,13 +313,14 @@ class NudgeAccessibilityService : AccessibilityService() {
 
             llmExecutor.execute {
                 val result = try {
-                    geminiClient.requestNextStep(serialized)
+                    val locale = NudgeSessionController.selectedLocale.value
+                    geminiClient.requestNextStep(serialized, locale)
                 } finally {
                     llmInFlight.set(false)
                 }
 
                 mainHandler.post {
-                    if (activeGoal == null || llmSessionId.get() != capturedSession) {
+                    if (activeFreeformGoal == null || llmSessionId.get() != capturedSession) {
                         return@post
                     }
                     when (result) {
@@ -306,7 +374,8 @@ class NudgeAccessibilityService : AccessibilityService() {
         }
 
         if (shouldStopSession) {
-            activeGoal = null
+            decisionEngine.stopSession()
+            activeFreeformGoal = null
             cancelPendingLlm()
             cancelPendingDismiss()
             val dismissRunnable = Runnable {
@@ -479,7 +548,7 @@ class NudgeAccessibilityService : AccessibilityService() {
         internal const val DEBUG_LOG_TREE = false
         private const val TREE_LOG_TAG = "NudgeTree"
         private const val TREE_LOG_THROTTLE_MS = 1200L
-        private const val LLM_LOG_TAG = "NudgeGemini"
+    private const val LLM_LOG_TAG = "NudgeGemini"
         private const val LLM_DEBOUNCE_MS = 350L
         private const val LLM_MIN_INTERVAL_MS = 850L
         private const val MAX_HISTORY_ITEMS = 8

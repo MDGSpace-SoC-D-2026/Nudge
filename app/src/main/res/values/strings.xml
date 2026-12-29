@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Nudge</string>
+    <string name="accessibility_service_label">Nudge Visual &amp; Voice Guide</string>
+    <string name="accessibility_service_description">Displays an animated visual pointer and speaks step-by-step instructions to guide you through WhatsApp and Gmail. Nudge never taps or swipes on your behalf.</string>
+</resources>

@@ -1,15 +1,57 @@
-/build
-*.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/captures
-.externalNativeBuild
-.cxx
+# Built application files
+*.apk
+*.apks
+*.aab
+*.aar
+*.dex
+*.class
+
+# Gradle files
+.gradle/
+build/
+*/build/
+
+# Local configuration file (SDK path, API keys, etc.)
 local.properties
+/local.properties
+
+# Log Files
+*.log
+
+# Keystore files (Secrets for app signing)
+*.jks
+*.keystore
+*.p12
+*.key
+*.pem
+
+# Google Services (Firebase / Google APIs)
+google-services.json
+GoogleService-Info.plist
+
+# IntelliJ / Android Studio
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/assetWizardSettings.xml
+.idea/dictionaries
+.idea/libraries/
+.idea/caches/
+.idea/modules.xml
+.idea/navEditor.xml
+.idea/deploymentTargetSelector.xml
+*.iml
+/captures/
+
+# OS specific
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# NDK
+obj/
+.cxx/
+.externalNativeBuild/

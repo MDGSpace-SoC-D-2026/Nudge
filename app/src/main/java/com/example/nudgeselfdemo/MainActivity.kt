@@ -1,4 +1,4 @@
-package com.example.nudgeselfdemo
+﻿package com.example.nudgeselfdemo
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,7 +82,7 @@ private val CardSurface = Color(0xFFFFFFFF)
 private val CardOutline = Color(0xFFCBD5E1)
 private val PrimaryBlue = Color(0xFF1D4ED8)
 private val WhatsAppGreen = Color(0xFF15803D)
-private val StopRed = Color(0xFFB91C1C)
+private val GmailRed = Color(0xFFB91C1C)
 private val WarningAmber = Color(0xFFB45309)
 private val WarningBg = Color(0xFFFEF3C7)
 private val EnabledBg = Color(0xFFDCFCE7)
@@ -94,7 +95,9 @@ fun NudgeHomeScreen() {
 
     val isServiceConnected by NudgeSessionController.isServiceConnected.collectAsState()
     val activeGoal by NudgeSessionController.activeGoal.collectAsState()
+    val activeFreeformGoal by NudgeSessionController.activeFreeformGoal.collectAsState()
     val currentCommand by NudgeSessionController.currentCommand.collectAsState()
+    val selectedLocale by NudgeSessionController.selectedLocale.collectAsState()
 
     var isSettingsEnabled by remember {
         mutableStateOf(!isInspectionMode && isAccessibilityServiceEnabled(context))
@@ -103,7 +106,7 @@ fun NudgeHomeScreen() {
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     val serviceReady = isServiceConnected || isSettingsEnabled
-    val isGuiding = activeGoal != null
+    val isGuiding = activeGoal != null || activeFreeformGoal != null
 
     if (!isInspectionMode) {
         DisposableEffect(lifecycleOwner) {
@@ -130,7 +133,22 @@ fun NudgeHomeScreen() {
         }
     }
 
-    fun launchGoal(rawGoal: String) {
+    fun launchGoal(goal: UserGoal) {
+        if (!serviceReady) {
+            statusMessage = "Please enable Nudge in Accessibility Settings first."
+            return
+        }
+        statusMessage = null
+        NudgeSessionController.startGuide(goal)
+        // Take the user to the Home screen so the floating pointer starts guiding immediately.
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        runCatching { context.startActivity(homeIntent) }
+    }
+
+    fun launchFreeformGoal(rawGoal: String) {
         if (!serviceReady) {
             statusMessage = "Please enable Nudge in Accessibility Settings first."
             return
@@ -141,7 +159,7 @@ fun NudgeHomeScreen() {
             return
         }
         statusMessage = null
-        NudgeSessionController.startGuide(cleaned)
+        NudgeSessionController.startFreeformGuide(cleaned)
         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -259,6 +277,90 @@ fun NudgeHomeScreen() {
             }
         }
 
+        // Language Selection
+        Text(
+            text = "Language",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = HighContrastInk
+        )
+        val languages = listOf(
+            "English" to Locale.Builder().setLanguage("en").setRegion("US").build(),
+            "Hindi" to Locale.Builder().setLanguage("hi").build(),
+            "Hinglish" to Locale.Builder().setLanguage("hi").setRegion("IN").build(),
+            "Bengali" to Locale.Builder().setLanguage("bn").build()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            languages.forEach { (name, locale) ->
+                val isSelected = selectedLocale.language == locale.language && selectedLocale.country == locale.country
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) PrimaryBlue else CardSurface,
+                    border = BorderStroke(1.dp, if (isSelected) PrimaryBlue else CardOutline),
+                    modifier = Modifier.clickable { NudgeSessionController.setLocale(locale) }
+                ) {
+                    Text(
+                        text = name,
+                        fontSize = 13.sp,
+                        color = if (isSelected) Color.White else HighContrastInk,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // Quick-Start Preset Buttons
+        Text(
+            text = "Quick Start",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = HighContrastInk
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Button(
+                onClick = { launchGoal(UserGoal(TargetApp.WHATSAPP)) },
+                colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(64.dp)
+            ) {
+                Text(
+                    text = "Guide me on\nWhatsApp",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Button(
+                onClick = { launchGoal(UserGoal(TargetApp.GMAIL)) },
+                colors = ButtonDefaults.buttonColors(containerColor = GmailRed),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(64.dp)
+            ) {
+                Text(
+                    text = "Guide me on\nGmail",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
         // Goal Input + Voice + Start/Stop Toggle
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -269,7 +371,7 @@ fun NudgeHomeScreen() {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Ask Nudge to help with any app",
+                    text = "Or ask Nudge to help with any app",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = HighContrastInk
@@ -309,7 +411,7 @@ fun NudgeHomeScreen() {
                                             RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                                             RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                                         )
-                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, selectedLocale.language + "-" + selectedLocale.country)
                                         putExtra(
                                             RecognizerIntent.EXTRA_PROMPT,
                                             "Say e.g. Send WhatsApp to Mom"
@@ -342,11 +444,11 @@ fun NudgeHomeScreen() {
                             NudgeSessionController.stopGuide()
                             statusMessage = "Guide stopped."
                         } else {
-                            launchGoal(goalText)
+                            launchFreeformGoal(goalText)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isGuiding) StopRed else PrimaryBlue
+                        containerColor = if (isGuiding) GmailRed else PrimaryBlue
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -375,7 +477,8 @@ fun NudgeHomeScreen() {
 
         // Active Guide Live Status Card
         if (isGuiding) {
-            val goalLabel = activeGoal?.take(28)?.uppercase().orEmpty()
+            val goalLabel = activeGoal?.targetApp?.displayName?.uppercase()
+                ?: activeFreeformGoal?.take(28)?.uppercase().orEmpty()
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xFF0F172A),
@@ -383,7 +486,7 @@ fun NudgeHomeScreen() {
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "ACTIVE GUIDE · $goalLabel",
+                        text = "ACTIVE GUIDE Â· $goalLabel",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color(0xFFFCD34D)
