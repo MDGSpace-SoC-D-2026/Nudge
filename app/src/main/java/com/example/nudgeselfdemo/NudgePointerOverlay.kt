@@ -304,21 +304,16 @@ class NudgePointerOverlay(context: Context) {
                     val targetX = bounds.exactCenterX()
                     val targetY = bounds.exactCenterY()
 
-                    if (!hasInitializedPointer || previous is NudgeCommand.SwipeHint) {
-                        val dm = resources.displayMetrics
-                        pointerX = dm.widthPixels * 0.5f
-                        pointerY = dm.heightPixels * 0.5f
-                        hasInitializedPointer = true
-                    }
-
-                    if (abs(slideToX - targetX) > dp(2f) || abs(slideToY - targetY) > dp(2f)) {
-                        slideAnimator.cancel()
-                        slideFromX = pointerX
-                        slideFromY = pointerY
-                        slideToX = targetX
-                        slideToY = targetY
-                        slideAnimator.start()
-                    }
+                    // Snap directly to the target so the circle never trails behind voice guidance
+                    // (especially visible on instant 0ms cached replays).
+                    slideAnimator.cancel()
+                    pointerX = targetX
+                    pointerY = targetY
+                    slideFromX = targetX
+                    slideFromY = targetY
+                    slideToX = targetX
+                    slideToY = targetY
+                    hasInitializedPointer = true
                 }
 
                 is NudgeCommand.SwipeHint -> {

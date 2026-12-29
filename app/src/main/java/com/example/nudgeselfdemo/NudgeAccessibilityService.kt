@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,11 +117,18 @@ class NudgeAccessibilityService : AccessibilityService() {
     private val decisionEngine by lazy { AppFlowDecisionEngine(packageName) }
     
     private val geminiClient by lazy { GeminiNudgeClient() }
+    private val flowCache by lazy {
+        SemanticFlowCache(storageFile = File(filesDir, SemanticFlowCache.CACHE_FILE_NAME))
+    }
     private val llmExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val llmInFlight = AtomicBoolean(false)
     private val llmSessionId = AtomicLong(0L)
 
     private var activeFreeformGoal: String? = null
+    private var activeCachedWorkflow: CachedWorkflow? = null
+    private var activeCachedStepIndex: Int = 0
+    private var lastReplayedStepIndex: Int = -1
+    private val recordingSteps = ArrayList<CachedStep>(12)
     private val stepHistory = ArrayDeque<String>(MAX_HISTORY_ITEMS)
     private var lastLlmScreenKey: String = ""
     private var lastLlmRequestMs: Long = 0L
@@ -188,6 +196,10 @@ class NudgeAccessibilityService : AccessibilityService() {
         cancelPendingLlm()
         llmSessionId.incrementAndGet()
         activeFreeformGoal = null
+        activeCachedWorkflow = null
+        activeCachedStepIndex = 0
+        lastReplayedStepIndex = -1
+        recordingSteps.clear()
         stepHistory.clear()
         lastLlmScreenKey = ""
         pointerOverlay?.attach()
@@ -201,10 +213,29 @@ class NudgeAccessibilityService : AccessibilityService() {
         cancelPendingLlm()
         llmSessionId.incrementAndGet()
         decisionEngine.stopSession()
-        activeFreeformGoal = goalText.trim()
+        val cleaned = goalText.trim()
+        activeFreeformGoal = cleaned
+        recordingSteps.clear()
         stepHistory.clear()
         lastLlmScreenKey = ""
         lastLlmRequestMs = 0L
+        activeCachedStepIndex = 0
+        lastReplayedStepIndex = -1
+
+        val match = flowCache.findBestMatch(cleaned)
+        if (match != null) {
+            activeCachedWorkflow = match.workflow
+            flowCache.markUsed(match.workflow.id)
+            Log.d(
+                CACHE_LOG_TAG,
+                "HIT sim=${"%.2f".format(match.similarity)} " +
+                    "'$cleaned' -> '${match.workflow.canonicalGoal}' (${match.workflow.steps.size} steps)"
+            )
+        } else {
+            activeCachedWorkflow = null
+            Log.d(CACHE_LOG_TAG, "MISS '$cleaned' (cached=${flowCache.size()})")
+        }
+
         pointerOverlay?.attach()
         voiceGuide?.reset()
         evaluateCurrentWindow(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
@@ -215,6 +246,10 @@ class NudgeAccessibilityService : AccessibilityService() {
         cancelPendingLlm()
         llmSessionId.incrementAndGet()
         activeFreeformGoal = null
+        activeCachedWorkflow = null
+        activeCachedStepIndex = 0
+        lastReplayedStepIndex = -1
+        recordingSteps.clear()
         stepHistory.clear()
         lastLlmScreenKey = ""
         decisionEngine.stopSession()
@@ -241,7 +276,7 @@ class NudgeAccessibilityService : AccessibilityService() {
 
         val freeformGoal = activeFreeformGoal
         if (freeformGoal != null) {
-            scheduleLlmEvaluation(freeformGoal, foregroundPackage, snapshots)
+            scheduleLlmEvaluation(freeformGoal, foregroundPackage, snapshots, eventType)
             return
         }
 
@@ -259,7 +294,8 @@ class NudgeAccessibilityService : AccessibilityService() {
     private fun scheduleLlmEvaluation(
         goalText: String,
         foregroundPackage: String,
-        snapshots: List<UiNodeSnapshot>
+        snapshots: List<UiNodeSnapshot>,
+        eventType: Int
     ) {
         // Avoid sending Nudge's own screen to the cloud LLM right after tapping Start Guide.
         if (foregroundPackage == packageName) {
@@ -280,7 +316,7 @@ class NudgeAccessibilityService : AccessibilityService() {
             nodes = snapshots
         )
 
-        // Immediate local privacy STOP without touching the network.
+        // Immediate local privacy STOP without touching cache replay or the network.
         if (serialized.hasPasswordField) {
             cancelPendingLlm()
             val stopCmd = NudgeCommand.Done(
@@ -290,12 +326,54 @@ class NudgeAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Fast path: replay matching cached workflow step locally (0ms LLM latency).
+        val cachedWorkflow = activeCachedWorkflow
+        if (cachedWorkflow != null) {
+            val resolved = flowCache.resolveStep(
+                workflow = cachedWorkflow,
+                startIndex = activeCachedStepIndex,
+                foregroundPackage = foregroundPackage,
+                nodes = snapshots
+            )
+            if (resolved != null) {
+                if (resolved.stepIndex != lastReplayedStepIndex) {
+                    lastReplayedStepIndex = resolved.stepIndex
+                    activeCachedStepIndex = resolved.stepIndex + 1
+                    Log.d(
+                        CACHE_LOG_TAG,
+                        "REPLAY step=${resolved.stepIndex}/${cachedWorkflow.steps.size} " +
+                            "${resolved.step.command.name} (pkg=$foregroundPackage)"
+                    )
+                    recordHistory("[${resolved.step.command.name}] ${resolved.step.instruction}")
+                    val finish = resolved.step.command == NudgeActionCommand.DONE
+                    showCommandAndMaybeFinish(resolved.command, shouldStopSession = finish)
+                }
+                return
+            }
+            // No matching step on this screen — fall back seamlessly to Gemini for this step.
+            Log.d(
+                CACHE_LOG_TAG,
+                "FALLBACK_TO_LLM at step=$activeCachedStepIndex (pkg=$foregroundPackage)"
+            )
+        }
+
         val nodesSignature = serialized.json.substringAfter("\"nodes\":[")
         val screenKey = "$foregroundPackage|${serialized.nodeCount}|${nodesSignature.hashCode()}"
         if (screenKey == lastLlmScreenKey) return
 
+        // Hide the stale circle immediately on window transitions so the overlay feels responsive.
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            pointerOverlay?.hide()
+        }
+
         cancelPendingLlm()
         val capturedSession = llmSessionId.get()
+        // Shorter debounce on full screen transitions, longer on noisy content/scroll events.
+        val debounceMs = if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            LLM_WINDOW_CHANGE_DEBOUNCE_MS
+        } else {
+            LLM_DEBOUNCE_MS
+        }
         val runnable = Runnable {
             if (activeFreeformGoal == null || llmSessionId.get() != capturedSession) return@Runnable
             if (llmInFlight.get()) return@Runnable
@@ -312,12 +390,14 @@ class NudgeAccessibilityService : AccessibilityService() {
             llmInFlight.set(true)
 
             llmExecutor.execute {
+                val startMs = System.currentTimeMillis()
                 val result = try {
                     val locale = NudgeSessionController.selectedLocale.value
                     geminiClient.requestNextStep(serialized, locale)
                 } finally {
                     llmInFlight.set(false)
                 }
+                val elapsedMs = System.currentTimeMillis() - startMs
 
                 mainHandler.post {
                     if (activeFreeformGoal == null || llmSessionId.get() != capturedSession) {
@@ -326,14 +406,35 @@ class NudgeAccessibilityService : AccessibilityService() {
                     when (result) {
                         is GeminiResult.Success -> {
                             val res = result.response
+                            Log.d(
+                                LLM_LOG_TAG,
+                                "${res.command.name} node=${res.nodeId} in ${elapsedMs}ms " +
+                                    "(pkg=$foregroundPackage nodes=${serialized.nodeCount})"
+                            )
                             val cmd = res.toNudgeCommand(serialized.nodeBounds) ?: return@post
+                            val targetBounds = res.nodeId?.let { serialized.nodeBounds[it] }
+                            val targetNode = targetBounds?.let { bounds ->
+                                snapshots.firstOrNull { it.boundsInScreen == bounds }
+                            }
+                            recordWorkflowStep(
+                                SemanticFlowCache.stepFromLlm(foregroundPackage, res, targetNode)
+                            )
                             recordHistory("[${res.command.name}] ${res.instruction}")
                             val finish = res.command == NudgeActionCommand.DONE ||
                                 res.command == NudgeActionCommand.STOP
+                            if (res.command == NudgeActionCommand.DONE && activeCachedWorkflow == null) {
+                                val saved = flowCache.saveWorkflow(goalText, recordingSteps)
+                                if (saved != null) {
+                                    Log.d(
+                                        CACHE_LOG_TAG,
+                                        "SAVED '${saved.canonicalGoal}' (${saved.steps.size} steps, total=${flowCache.size()})"
+                                    )
+                                }
+                            }
                             showCommandAndMaybeFinish(cmd, shouldStopSession = finish)
                         }
                         is GeminiResult.Error -> {
-                            Log.e(LLM_LOG_TAG, result.message)
+                            Log.e(LLM_LOG_TAG, "Error in ${elapsedMs}ms: ${result.message}")
                             // Allow retry on the next screen change instead of getting stuck.
                             lastLlmScreenKey = ""
                             val errCmd = NudgeCommand.Done(result.message)
@@ -345,7 +446,24 @@ class NudgeAccessibilityService : AccessibilityService() {
             }
         }
         pendingLlmRunnable = runnable
-        mainHandler.postDelayed(runnable, LLM_DEBOUNCE_MS)
+        mainHandler.postDelayed(runnable, debounceMs)
+    }
+
+    private fun recordWorkflowStep(step: CachedStep) {
+        if (step.command == NudgeActionCommand.STOP || step.command == NudgeActionCommand.FALLBACK) {
+            return
+        }
+        val prev = recordingSteps.lastOrNull()
+        if (prev != null &&
+            prev.appPackage == step.appPackage &&
+            prev.command == step.command &&
+            prev.targetResId == step.targetResId &&
+            prev.targetDesc == step.targetDesc &&
+            prev.targetText == step.targetText
+        ) {
+            return
+        }
+        recordingSteps.add(step)
     }
 
     private fun recordHistory(instruction: String) {
@@ -376,6 +494,10 @@ class NudgeAccessibilityService : AccessibilityService() {
         if (shouldStopSession) {
             decisionEngine.stopSession()
             activeFreeformGoal = null
+            activeCachedWorkflow = null
+            activeCachedStepIndex = 0
+            lastReplayedStepIndex = -1
+            recordingSteps.clear()
             cancelPendingLlm()
             cancelPendingDismiss()
             val dismissRunnable = Runnable {
@@ -548,7 +670,9 @@ class NudgeAccessibilityService : AccessibilityService() {
         internal const val DEBUG_LOG_TREE = false
         private const val TREE_LOG_TAG = "NudgeTree"
         private const val TREE_LOG_THROTTLE_MS = 1200L
-    private const val LLM_LOG_TAG = "NudgeGemini"
+        private const val LLM_LOG_TAG = "NudgeGemini"
+        private const val CACHE_LOG_TAG = "NudgeCache"
+        private const val LLM_WINDOW_CHANGE_DEBOUNCE_MS = 100L
         private const val LLM_DEBOUNCE_MS = 350L
         private const val LLM_MIN_INTERVAL_MS = 850L
         private const val MAX_HISTORY_ITEMS = 8
