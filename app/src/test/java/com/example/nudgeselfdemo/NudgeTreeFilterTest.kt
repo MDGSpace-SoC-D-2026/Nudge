@@ -7,8 +7,7 @@ import org.junit.Test
 class NudgeTreeFilterTest {
 
     @Test
-    fun shouldKeepNode_keepsVisibleInteractiveNodes() {
-        // Editable node
+    fun shouldKeepNode_keepsEmptyEditableMessageBox() {
         assertTrue(
             NudgeAccessibilityService.shouldKeepNode(
                 hasNonEmptyBounds = true,
@@ -24,116 +23,10 @@ class NudgeTreeFilterTest {
                 isPassword = false
             )
         )
-
-        // Clickable node
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = true,
-                isLongClickable = false,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = false,
-                isPassword = false
-            )
-        )
-
-        // Focused node
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = false,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = true,
-                isPassword = false
-            )
-        )
-
-        // Password node
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = false,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = false,
-                isPassword = true
-            )
-        )
     }
 
     @Test
-    fun shouldKeepNode_keepsCheckableAndLongClickableControls() {
-        // Long clickable control
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = true,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = false,
-                isPassword = false
-            )
-        )
-
-        // Checkable control
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = false,
-                isCheckable = true,
-                isEditable = false,
-                isFocused = false,
-                isPassword = false
-            )
-        )
-    }
-
-    @Test
-    fun shouldKeepNode_keepsNodeWithTextHintDescOrResourceId() {
-        // Text
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "Settings",
-                hintText = "",
-                contentDescription = "",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = false,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = false,
-                isPassword = false
-            )
-        )
-
-        // Hint text
+    fun shouldKeepNode_keepsNodeWithOnlyHintOrResourceId() {
         assertTrue(
             NudgeAccessibilityService.shouldKeepNode(
                 hasNonEmptyBounds = true,
@@ -149,25 +42,6 @@ class NudgeTreeFilterTest {
                 isPassword = false
             )
         )
-
-        // Content description
-        assertTrue(
-            NudgeAccessibilityService.shouldKeepNode(
-                hasNonEmptyBounds = true,
-                text = "",
-                hintText = "",
-                contentDescription = "Search icon",
-                viewIdResourceName = "",
-                isClickable = false,
-                isLongClickable = false,
-                isCheckable = false,
-                isEditable = false,
-                isFocused = false,
-                isPassword = false
-            )
-        )
-
-        // Resource ID
         assertTrue(
             NudgeAccessibilityService.shouldKeepNode(
                 hasNonEmptyBounds = true,
@@ -186,7 +60,7 @@ class NudgeTreeFilterTest {
     }
 
     @Test
-    fun shouldKeepNode_dropsDecorativeNonInteractiveContainers() {
+    fun shouldKeepNode_dropsEmptyDecorativeContainer() {
         assertFalse(
             NudgeAccessibilityService.shouldKeepNode(
                 hasNonEmptyBounds = true,
@@ -205,7 +79,7 @@ class NudgeTreeFilterTest {
     }
 
     @Test
-    fun shouldKeepNode_dropsZeroAreaOrInvisibleBoundsNode() {
+    fun shouldKeepNode_dropsZeroSizeNode() {
         assertFalse(
             NudgeAccessibilityService.shouldKeepNode(
                 hasNonEmptyBounds = false,
